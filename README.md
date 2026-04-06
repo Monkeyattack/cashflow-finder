@@ -1,230 +1,154 @@
-# Cash Flow Finder - Business Acquisition Platform
+# TaxIntel Backend
 
-A comprehensive SaaS platform for finding, analyzing, and acquiring profitable businesses with AI-powered due diligence and data insights.
+Tax sale listings intelligence backend for Dallas and Collin counties. Ingests, normalizes, and exposes tax sale listings with confidence scoring and risk analysis through an event-driven agent pipeline.
 
-## 🚀 Features
+## Architecture
 
-### Core Platform
-- **Advanced Business Search**: Powerful filtering by industry, location, financials, and custom metrics
-- **AI-Powered Due Diligence**: Automated risk assessment, ROI projections, and SBA loan qualification
-- **Multi-Tenant Architecture**: Full organization and user management with role-based access
-- **Subscription Management**: Three-tier pricing with Stripe integration ($49/$149/$399)
-- **Data Export**: CSV and JSON export capabilities with tier-based restrictions
-
-### Business Intelligence
-- **Quality Scoring**: Automated data quality assessment for all listings
-- **Risk Analysis**: Financial, legal, operational, and market risk evaluation
-- **ROI Projections**: Comprehensive financial analysis and valuation tools
-- **SBA Qualification**: Automated Small Business Administration loan eligibility assessment
-
-### User Experience
-- **Responsive Design**: Mobile-optimized interface with design system from marketing site
-- **Real-time Analytics**: Usage tracking and dashboard metrics
-- **Watchlist Management**: Save and organize business opportunities
-- **Team Collaboration**: Multi-user organizations with permission management
-
-## 🏗️ Architecture
-
-### Backend Stack
-- **Node.js + TypeScript**: Type-safe server-side development
-- **Express.js**: RESTful API with OpenAPI specifications
-- **PostgreSQL**: Primary database for transactional data
-- **Firestore**: Real-time features and caching
-- **Firebase Auth**: Authentication with custom JWT claims
-- **Stripe**: Subscription and payment processing
-
-### Frontend Stack
-- **Next.js**: React framework with SSR and SEO optimization
-- **TypeScript**: Full type safety across the application
-- **Tailwind CSS**: Utility-first styling with custom design system
-- **Firebase SDK**: Client-side authentication
-
-## 📦 Installation
-
-### Prerequisites
-- Node.js 18+
-- PostgreSQL 13+
-- Firebase project
-- Stripe account
-
-### Setup Instructions
-
-1. **Clone the repository**
-   ```bash
-   git clone <repository-url>
-   cd cashflow-trader
-   ```
-
-2. **Install dependencies**
-   ```bash
-   npm install
-   ```
-
-3. **Environment Configuration**
-   ```bash
-   cp .env.example .env
-   # Edit .env with your configuration values
-   ```
-
-4. **Database Setup**
-   ```bash
-   # Create PostgreSQL database
-   createdb cashflow_finder
-   
-   # Run database schema
-   psql -d cashflow_finder -f src/server/database/schema.sql
-   ```
-
-5. **Firebase Setup**
-   - Create a new Firebase project
-   - Enable Authentication with Email/Password
-   - Generate service account credentials
-   - Add configuration to .env file
-
-6. **Stripe Setup**
-   - Create Stripe account and get API keys
-   - Create subscription products for three tiers
-   - Set up webhook endpoint for `/api/webhooks/stripe`
-   - Add price IDs to .env file
-
-## 🚦 Running the Application
-
-### Development Mode
-```bash
-# Run both frontend and backend in development
-npm run dev
-
-# Backend will run on http://localhost:3000
-# Frontend will run on http://localhost:3001
+```
+Source Monitor -> Fetch -> Classify -> Extract -> Map -> Deduplicate -> Risk Flag -> QA Review -> API
 ```
 
-### Production Build
-```bash
-# Build the application
-npm run build
+Event-driven pipeline with specialized agents. Each agent processes one step and emits an event for the next agent in the chain. Pipeline state is persisted to PostgreSQL for observability.
 
-# Start production server
+## Data Model
+
+| Table | Purpose |
+|-------|---------|
+| `counties` | County profiles (sale model, redemption rules, bidder requirements) |
+| `auctions` | Auction events per county |
+| `listings_raw` | Raw fetched content before normalization |
+| `listings_normalized` | Canonical, query-ready listing data |
+| `legal_profiles` | County-level legal intelligence (statutes, redemption, title risk) |
+| `risk_flags` | Per-listing risk indicators |
+| `pipeline_runs` | Pipeline execution tracking |
+| `pipeline_events` | Individual agent event log |
+
+## API Endpoints
+
+```
+GET  /api/health                    - Service health check
+GET  /api/counties                  - List all counties
+GET  /api/counties/:code            - Get county details
+GET  /api/counties/:code/legal      - Get county legal profile
+GET  /api/listings                  - Search listings (filterable)
+GET  /api/listings/:id              - Get listing with risk flags
+GET  /api/auctions                  - List auctions (filterable)
+GET  /api/auctions/:id              - Get auction with listing count
+POST /api/pipeline/run              - Trigger pipeline for a county
+GET  /api/pipeline/runs             - List pipeline runs
+GET  /api/pipeline/runs/:id         - Get run details with events
+```
+
+### Listing Query Parameters
+
+| Param | Type | Description |
+|-------|------|-------------|
+| `county_code` | string | Filter by county (dallas, collin) |
+| `auction_event_id` | string | Filter by auction |
+| `status` | string | active, sold, withdrawn, struck_off |
+| `property_type` | string | residential, commercial, land, unknown |
+| `min_bid_min` | number | Minimum bid floor |
+| `min_bid_max` | number | Minimum bid ceiling |
+| `sale_date_from` | date | Sale date range start |
+| `sale_date_to` | date | Sale date range end |
+| `min_confidence` | number | Minimum confidence score (0-1) |
+| `city` | string | Filter by city (partial match) |
+| `zip_code` | string | Filter by ZIP code |
+| `sort_by` | string | sale_date, minimum_bid, confidence_score, created_at |
+| `sort_order` | string | asc, desc |
+| `page` | number | Page number (default: 1) |
+| `limit` | number | Results per page (default: 25, max: 100) |
+
+## Setup
+
+### Prerequisites
+
+- Node.js 18+
+- PostgreSQL 13+
+
+### Install
+
+```bash
+npm install
+```
+
+### Database
+
+```bash
+# Create database
+createdb taxintel
+
+# Run schema migration
+npm run migrate
+
+# Seed county data (also runs automatically on server start)
+npm run seed
+```
+
+### Run
+
+```bash
+# Development
+npm run dev
+
+# Production
+npm run build
 npm start
 ```
 
-## 📋 Subscription Tiers
+### Run Pipeline
 
-### Starter - $49/month
-- 100 business searches/month
-- Basic listing access
-- Standard contact information  
-- Limited data history (30 days)
-- Email support only
+```bash
+# Trigger pipeline via API
+curl -X POST http://localhost:3000/api/pipeline/run \
+  -H "Content-Type: application/json" \
+  -d '{"county_code": "dallas"}'
 
-### Professional - $149/month  
-- 500 searches/month
-- Advanced filtering
-- Full contact data
-- ROI calculation tools
-- CSV exports & data enrichment
-- SBA loan qualification assessments
-- 12-month data history
-- Due diligence reports
-- Priority support
-
-### Enterprise - $399/month
-- Unlimited searches
-- API access
-- Custom integrations
-- White-label options
-- Advanced analytics
-- Dedicated account manager
-- Custom data feeds
-- Bulk operations
-- Comprehensive due diligence automation
-
-## 🔒 Security Features
-
-- **GDPR/SOC2 Compliance**: Data encryption, access controls, audit trails
-- **Role-Based Access**: Granular permissions for multi-tenant organizations
-- **Rate Limiting**: API protection and usage controls
-- **Data Encryption**: At-rest and in-transit encryption with Cloud KMS
-- **Privacy by Design**: Minimal data collection with explicit consent
-
-## 📊 Analytics & Monitoring
-
-- **Usage Tracking**: Comprehensive analytics for searches, exports, and API calls
-- **Real-time Dashboards**: Business metrics and conversion analytics
-- **Revenue Attribution**: Multi-touch attribution for affiliate programs
-- **Performance Monitoring**: System health and response time tracking
-
-## 🔗 API Documentation
-
-The API follows RESTful conventions with comprehensive error handling:
-
-### Authentication
-```
-POST /api/auth/signup    - Create new user account
-POST /api/auth/login     - Authenticate user
-GET  /api/auth/me        - Get current user info
+# Or via CLI
+npm run pipeline:dallas
+npm run pipeline:collin
 ```
 
-### Business Listings
-```
-GET    /api/business/search      - Search business listings
-GET    /api/business/:id         - Get specific business
-POST   /api/business/export      - Export search results
-POST   /api/business/:id/watchlist - Add to watchlist
-```
+## County Details
 
-### Subscription Management
-```
-GET  /api/subscription/status    - Get subscription status
-POST /api/subscription/upgrade   - Upgrade subscription tier
-GET  /api/subscription/usage     - Get current usage
-```
+### Dallas County
+- **Sale model**: Online auction (RealAuction)
+- **Schedule**: First Tuesday of each month
+- **Payment**: Wire transfer within 24 hours
+- **Redemption**: 6 months (25% penalty), 2 years for homestead/ag
 
-## 🚀 Deployment
+### Collin County
+- **Sale model**: In-person (McKinney courthouse)
+- **Schedule**: First Tuesday of each month
+- **Payment**: Cashier's check / money order same day
+- **Requirement**: No-delinquent-tax certificate required
+- **Redemption**: 6 months (25% penalty), 2 years for homestead/ag
 
-### Recommended Stack
-- **Frontend**: Vercel or Netlify
-- **Backend**: Google Cloud Run or AWS Lambda
-- **Database**: Google Cloud SQL or AWS RDS
-- **CDN**: Cloudflare
+## Confidence Scoring
 
-### Environment Variables
-See `.env.example` for complete configuration requirements.
+Composite score (0-1) from weighted factors:
 
-## 📈 Monetization Strategy
+| Factor | Weight | Description |
+|--------|--------|-------------|
+| Source authority | 25% | Trust level of the data source |
+| Completeness | 25% | Percentage of fields populated |
+| Parser certainty | 20% | Extraction algorithm confidence |
+| Dedup certainty | 15% | Deduplication match confidence |
+| Freshness | 15% | Data recency (decays over 7 days) |
 
-Based on comprehensive competitor analysis:
+## Agents
 
-### Revenue Streams
-1. **Subscription Revenue**: $49-$399/month recurring revenue
-2. **Affiliate Commissions**: Business financing, legal services, insurance
-3. **Premium Services**: Due diligence reports, business valuations
-4. **API Access**: Enterprise integrations and custom solutions
+| Agent | Input Event | Output Event | Purpose |
+|-------|------------|--------------|---------|
+| Source Monitor | (entry) | source_changed | Detects new source pages |
+| Fetch | source_changed | fetched | Downloads content |
+| Document Classifier | fetched | classified | Classifies document type |
+| Field Extraction | classified | extracted | Parses listing fields |
+| Canonical Mapping | extracted | mapped | Maps to normalized schema |
+| Deduplication | mapped | deduped | Prevents duplicates |
+| Risk Flagging | deduped | risk_flagged | Adds risk indicators |
+| QA Review | risk_flagged | qa_passed | Publish/hold decision |
 
-### Target Metrics (6 months)
-- **Revenue**: $50K MRR with 25% month-over-month growth
-- **Users**: 1,000 paying customers across all tiers
-- **Conversion**: 20% trial-to-paid conversion rate
-- **Retention**: 85% annual retention rate
+## Environment Variables
 
-## 🤝 Contributing
-
-1. Fork the repository
-2. Create a feature branch
-3. Make your changes
-4. Add tests if applicable
-5. Submit a pull request
-
-## 📄 License
-
-This project is proprietary and confidential. All rights reserved.
-
-## 🆘 Support
-
-For technical support or questions:
-- Create an issue in this repository
-- Email: support@cashflowfinder.com
-- Documentation: [Internal Wiki]
-
----
-
-**Cash Flow Finder** - Empowering business acquisition decisions with AI-powered insights and comprehensive data intelligence.
+See `.env.example` for configuration.

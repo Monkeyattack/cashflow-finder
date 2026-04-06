@@ -1,13 +1,23 @@
 {
-  "extends": "./tsconfig.json",
   "compilerOptions": {
+    "target": "ES2022",
     "module": "commonjs",
-    "target": "ES2020",
+    "lib": ["ES2022"],
     "outDir": "./dist",
-    "rootDir": "./src/server",
-    "noEmit": false,
-    "isolatedModules": false
+    "rootDir": "./src",
+    "strict": true,
+    "esModuleInterop": true,
+    "skipLibCheck": true,
+    "forceConsistentCasingInFileNames": true,
+    "resolveJsonModule": true,
+    "declaration": true,
+    "declarationMap": true,
+    "sourceMap": true,
+    "baseUrl": ".",
+    "paths": {
+      "@/*": ["./src/*"]
+    }
   },
   "include": ["src/server/**/*", "src/types/**/*"],
-  "exclude": ["node_modules", "dist", "src/components", "src/app"]
+  "exclude": ["node_modules", "dist"]
 }

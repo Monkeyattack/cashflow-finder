@@ -1,12 +1,10 @@
-import { Pool } from 'pg';
-import { initializeApp, cert } from 'firebase-admin/app';
-import { getFirestore } from 'firebase-admin/firestore';
+import { Pool, PoolClient } from 'pg';
 
 // PostgreSQL connection
 export const pool = new Pool({
   host: process.env.DATABASE_HOST || 'localhost',
   port: parseInt(process.env.DATABASE_PORT || '5432'),
-  database: process.env.DATABASE_NAME || 'cashflow_finder',
+  database: process.env.DATABASE_NAME || 'taxintel',
   user: process.env.DATABASE_USER || 'postgres',
   password: process.env.DATABASE_PASSWORD || '',
   max: 20,
@@ -14,48 +12,23 @@ export const pool = new Pool({
   connectionTimeoutMillis: 2000,
 });
 
-// Firebase Admin initialization
-let firebaseApp: any;
-try {
-  firebaseApp = initializeApp({
-    credential: cert({
-      projectId: process.env.FIREBASE_PROJECT_ID,
-      clientEmail: process.env.FIREBASE_CLIENT_EMAIL,
-      privateKey: process.env.FIREBASE_PRIVATE_KEY?.replace(/\\n/g, '\n'),
-    }),
-  });
-} catch (error) {
-  console.error('Firebase initialization error:', error);
-}
-
-export const firestore = getFirestore(firebaseApp);
-
-// Database connection test
-export async function testConnections() {
+export async function testConnections(): Promise<boolean> {
   try {
-    // Test PostgreSQL
-    const pgClient = await pool.connect();
-    await pgClient.query('SELECT NOW()');
-    pgClient.release();
-    console.log('✅ PostgreSQL connection successful');
-
-    // Test Firestore
-    const testDoc = await firestore.collection('test').doc('connection').get();
-    console.log('✅ Firestore connection successful');
-
+    const client = await pool.connect();
+    await client.query('SELECT NOW()');
+    client.release();
+    console.log('PostgreSQL connection successful');
     return true;
   } catch (error) {
-    console.error('❌ Database connection failed:', error);
+    console.error('Database connection failed:', error);
     return false;
   }
 }
 
-// Utility function for transaction handling
 export async function withTransaction<T>(
-  callback: (client: any) => Promise<T>
+  callback: (client: PoolClient) => Promise<T>
 ): Promise<T> {
   const client = await pool.connect();
-  
   try {
     await client.query('BEGIN');
     const result = await callback(client);
@@ -69,71 +42,102 @@ export async function withTransaction<T>(
   }
 }
 
-// Query builder utilities
+// Reusable query fragments
 export const queries = {
-  // Organization queries
-  getOrganization: `
-    SELECT * FROM organizations WHERE id = $1
-  `,
-  
-  getOrganizationWithUsage: `
-    SELECT 
-      o.*,
-      ous.monthly_searches,
-      ous.monthly_exports,
-      ous.monthly_api_calls
-    FROM organizations o
-    LEFT JOIN organization_usage_summary ous ON o.id = ous.organization_id
-    WHERE o.id = $1
-  `,
+  // Counties
+  getAllCounties: `SELECT * FROM counties ORDER BY county_name`,
+  getCounty: `SELECT * FROM counties WHERE county_code = $1`,
 
-  // User queries
-  getUserByEmail: `
-    SELECT * FROM users WHERE email = $1
-  `,
-
-  getUserMemberships: `
-    SELECT 
-      m.*,
-      o.name as organization_name,
-      o.subscription_tier
-    FROM memberships m
-    JOIN organizations o ON m.organization_id = o.id
-    WHERE m.user_id = $1 AND m.status = 'active'
-  `,
-
-  // Business listing queries
-  searchBusinessListings: `
-    SELECT * FROM business_listings_enriched
-    WHERE ($1::text IS NULL OR name ILIKE '%' || $1 || '%')
-      AND ($2::text IS NULL OR industry = $2)
-      AND ($3::numeric IS NULL OR (financial_data->>'asking_price')::numeric >= $3)
-      AND ($4::numeric IS NULL OR (financial_data->>'asking_price')::numeric <= $4)
-    ORDER BY quality_score DESC
+  // Auctions
+  getAuctionsByCounty: `
+    SELECT * FROM auctions
+    WHERE ($1::varchar IS NULL OR county_code = $1)
+      AND ($2::varchar IS NULL OR status = $2)
+      AND ($3::date IS NULL OR auction_date >= $3)
+      AND ($4::date IS NULL OR auction_date <= $4)
+    ORDER BY auction_date DESC
     LIMIT $5 OFFSET $6
   `,
-
-  // Usage tracking
-  recordUsage: `
-    INSERT INTO usage_records (id, organization_id, action_type, quantity)
-    VALUES ($1, $2, $3, $4)
+  countAuctions: `
+    SELECT COUNT(*) FROM auctions
+    WHERE ($1::varchar IS NULL OR county_code = $1)
+      AND ($2::varchar IS NULL OR status = $2)
+      AND ($3::date IS NULL OR auction_date >= $3)
+      AND ($4::date IS NULL OR auction_date <= $4)
   `,
 
-  getCurrentUsage: `
-    SELECT 
-      action_type,
-      SUM(quantity) as total_usage
-    FROM usage_records
-    WHERE organization_id = $1 
-      AND recorded_at >= DATE_TRUNC('month', CURRENT_DATE)
-    GROUP BY action_type
+  // Normalized listings
+  searchListings: `
+    SELECT ln.*,
+      json_agg(json_build_object('id', rf.id, 'flag_type', rf.flag_type, 'severity', rf.severity, 'description', rf.description))
+        FILTER (WHERE rf.id IS NOT NULL) AS risk_flags
+    FROM listings_normalized ln
+    LEFT JOIN risk_flags rf ON ln.listing_id = rf.listing_id
+    WHERE ln.published = true
+      AND ($1::varchar IS NULL OR ln.county_code = $1)
+      AND ($2::varchar IS NULL OR ln.auction_event_id = $2)
+      AND ($3::varchar IS NULL OR ln.status = $3)
+      AND ($4::varchar IS NULL OR ln.property_type = $4)
+      AND ($5::numeric IS NULL OR ln.minimum_bid >= $5)
+      AND ($6::numeric IS NULL OR ln.minimum_bid <= $6)
+      AND ($7::date IS NULL OR ln.sale_date >= $7)
+      AND ($8::date IS NULL OR ln.sale_date <= $8)
+      AND ($9::numeric IS NULL OR ln.confidence_score >= $9)
+      AND ($10::varchar IS NULL OR ln.city ILIKE '%' || $10 || '%')
+      AND ($11::varchar IS NULL OR ln.zip_code = $11)
+    GROUP BY ln.listing_id
+  `,
+  countListings: `
+    SELECT COUNT(*) FROM listings_normalized
+    WHERE published = true
+      AND ($1::varchar IS NULL OR county_code = $1)
+      AND ($2::varchar IS NULL OR auction_event_id = $2)
+      AND ($3::varchar IS NULL OR status = $3)
+      AND ($4::varchar IS NULL OR property_type = $4)
+      AND ($5::numeric IS NULL OR minimum_bid >= $5)
+      AND ($6::numeric IS NULL OR minimum_bid <= $6)
+      AND ($7::date IS NULL OR sale_date >= $7)
+      AND ($8::date IS NULL OR sale_date <= $8)
+      AND ($9::numeric IS NULL OR confidence_score >= $9)
+      AND ($10::varchar IS NULL OR city ILIKE '%' || $10 || '%')
+      AND ($11::varchar IS NULL OR zip_code = $11)
+  `,
+  getListing: `
+    SELECT ln.*,
+      json_agg(json_build_object('id', rf.id, 'flag_type', rf.flag_type, 'severity', rf.severity, 'description', rf.description))
+        FILTER (WHERE rf.id IS NOT NULL) AS risk_flags
+    FROM listings_normalized ln
+    LEFT JOIN risk_flags rf ON ln.listing_id = rf.listing_id
+    WHERE ln.listing_id = $1
+    GROUP BY ln.listing_id
   `,
 
-  // Analytics
-  recordAnalyticsEvent: `
-    INSERT INTO analytics_events (id, user_id, organization_id, event_type, properties, session_id)
-    VALUES ($1, $2, $3, $4, $5, $6)
+  // Legal profiles
+  getLegalProfile: `SELECT * FROM legal_profiles WHERE county_code = $1`,
+
+  // Pipeline
+  createPipelineRun: `
+    INSERT INTO pipeline_runs (run_id, county_code, status)
+    VALUES ($1, $2, 'running')
+    RETURNING *
+  `,
+  completePipelineRun: `
+    UPDATE pipeline_runs
+    SET status = $2, completed_at = NOW(), stats_json = $3, error_message = $4
+    WHERE run_id = $1
+    RETURNING *
+  `,
+  createPipelineEvent: `
+    INSERT INTO pipeline_events (event_id, run_id, event_type, agent_name, payload_json, status)
+    VALUES ($1, $2, $3, $4, $5, 'pending')
+    RETURNING *
+  `,
+  getPendingEvents: `
+    SELECT * FROM pipeline_events
+    WHERE run_id = $1 AND event_type = $2 AND status = 'pending'
+    ORDER BY created_at
+  `,
+  completeEvent: `
+    UPDATE pipeline_events SET status = $2, processed_at = NOW() WHERE event_id = $1
   `,
 };
-
-export default { pool, firestore, testConnections, withTransaction, queries };

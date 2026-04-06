@@ -3,11 +3,11 @@ import cors from 'cors';
 import helmet from 'helmet';
 import rateLimit from 'express-rate-limit';
 import { testConnections } from './database';
-import { authRoutes } from './routes/auth';
-import { businessRoutes } from './routes/business';
-import { subscriptionRoutes } from './routes/subscription';
-import { analyticsRoutes } from './routes/analytics';
-import { webhookRoutes } from './routes/webhooks';
+import { seedDatabase } from './database/seed';
+import { countyRoutes } from './routes/counties';
+import { listingRoutes } from './routes/listings';
+import { auctionRoutes } from './routes/auctions';
+import { pipelineRoutes } from './routes/pipeline';
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -16,86 +16,88 @@ const PORT = process.env.PORT || 3000;
 app.use(helmet());
 app.use(cors({
   origin: process.env.FRONTEND_URL || 'http://localhost:3001',
-  credentials: true
+  credentials: true,
 }));
 
 // Rate limiting
 const limiter = rateLimit({
-  windowMs: 15 * 60 * 1000, // 15 minutes
-  max: 100, // limit each IP to 100 requests per windowMs
+  windowMs: 15 * 60 * 1000,
+  max: 200,
   message: {
     success: false,
     error: {
       code: 'RATE_LIMIT_EXCEEDED',
-      message: 'Too many requests, please try again later.'
-    }
-  }
+      message: 'Too many requests, please try again later.',
+    },
+  },
 });
 app.use('/api', limiter);
 
-// Body parsing middleware
-app.use('/api/webhooks', express.raw({ type: 'application/json' })); // Raw for Stripe webhooks
+// Body parsing
 app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ extended: true }));
 
-// Health check endpoint
-app.get('/api/health', async (req, res) => {
+// Health check
+app.get('/api/health', async (_req, res) => {
   const dbConnected = await testConnections();
-  
   res.json({
     success: true,
     data: {
-      status: 'healthy',
+      status: dbConnected ? 'healthy' : 'degraded',
+      service: 'taxintel-backend',
       timestamp: new Date().toISOString(),
       database: dbConnected ? 'connected' : 'disconnected',
-      version: process.env.npm_package_version || '1.0.0'
-    }
+      version: process.env.npm_package_version || '1.0.0',
+      counties: ['dallas', 'collin'],
+    },
   });
 });
 
 // API Routes
-app.use('/api/auth', authRoutes);
-app.use('/api/business', businessRoutes);
-app.use('/api/subscription', subscriptionRoutes);
-app.use('/api/analytics', analyticsRoutes);
-app.use('/api/webhooks', webhookRoutes);
+app.use('/api/counties', countyRoutes);
+app.use('/api/listings', listingRoutes);
+app.use('/api/auctions', auctionRoutes);
+app.use('/api/pipeline', pipelineRoutes);
 
 // 404 handler
-app.use('/api/*', (req, res) => {
+app.use('/api/*', (_req, res) => {
   res.status(404).json({
     success: false,
-    error: {
-      code: 'NOT_FOUND',
-      message: 'API endpoint not found'
-    }
+    error: { code: 'NOT_FOUND', message: 'API endpoint not found' },
   });
 });
 
 // Global error handler
-app.use((error: any, req: express.Request, res: express.Response, next: express.NextFunction) => {
+app.use((error: any, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
   console.error('Server error:', error);
-  
-  // Don't leak error details in production
   const isDev = process.env.NODE_ENV === 'development';
-  
   res.status(error.status || 500).json({
     success: false,
     error: {
       code: error.code || 'INTERNAL_SERVER_ERROR',
       message: error.message || 'An unexpected error occurred',
-      ...(isDev && { stack: error.stack })
-    }
+      ...(isDev && { stack: error.stack }),
+    },
   });
 });
 
 // Start server
 app.listen(PORT, async () => {
-  console.log(`🚀 Cash Flow Finder API server running on port ${PORT}`);
-  
-  // Test database connections on startup
+  console.log(`TaxIntel API server running on port ${PORT}`);
+
   const dbConnected = await testConnections();
   if (!dbConnected) {
-    console.error('⚠️  Database connection failed - some features may not work');
+    console.error('Database connection failed - some features may not work');
+    return;
+  }
+
+  // Seed county data on startup
+  if (process.env.AUTO_SEED !== 'false') {
+    try {
+      await seedDatabase();
+    } catch (error) {
+      console.error('Seed failed (tables may not exist yet - run schema.sql first):', error);
+    }
   }
 });
 
